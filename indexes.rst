@@ -1,68 +1,199 @@
-Indexes and Filters in Nodes
-===============================
+Индексы и отборы в узлах
+========================
+  
+Ввиду того что хранение в NL – это практически NoSQL, без фиксированной структуры полей, это накладывает некоторые особенности на фильтры и отборы. А именно то, что о них надо позаботиться отдельно, создав индексы. Т.е. отборы работают на индексах, заданных в конфигурации – как пользовательские механизмы, так и программные методы. Такие задачи как поиск по ключу(ключам) одного или нескольких узлов – это тоже к индексам
 
-Since NL storage is practically NoSQL, without a fixed field structure, this imposes certain peculiarities on filters and filters. Specifically, they must be provided separately by creating indexes. This means that filters operate on indexes specified in the configuration—both user-defined mechanisms and programmatic methods. Tasks such as searching by the key(s) of one or more nodes also apply to indexes.
-
-Index Configuration
---------------------
-
+Настройка индексов
+------------------
+  
 .. image:: _static/index_config.png
-:scale: 75%
-:align: center
-
-Configuration is performed through the class, Indexes tab
-
-The following are specified:
-
-* **Name** is the name that will be used in functions
-* **Index Type** (*Currently, only a hash index is available – i.e., an exact match index)
-* **Keys** – this can be a single field or a composite index of several fields separated by the | separator
-
-Filtering in the node list (*web version only)
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+   :align: center
+  
+Настройка осуществляется через класс, закладка  Индексы
+  
+Задаются:
+  
+ * **Имя** это имя, которое будет использоваться в функциях
+ * **Тип индекса** — для точного соответствия применяется ``hash_index``, для диапазонов дат — ``date_index`` (см. ниже).
+ * **Ключи** – это может быть одно поле, либо составной индекс из нескольких полей через разделитель – |
+  
+Отбор в списке узлов (только для веб-версии)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 .. image:: _static/index_filter.png
-:scale: 75%
-:align: center
+   :align: center 
+    
+Также можно задать пользовательские фильтры (отборы) в списке узлов.
+  
+Для этого определяется:
+  
+ * **Заголовок**  - отображаемое имя поля (как оно будет выглядеть в списке узлов)
+ * **Тип значения фильтра** – помимо базовых (string, number, Boolean)  доступны и поля типа Узел и Датасет. Например ``Node(Product)`` – фильтр по полям типа «Product»
+ * **Доступен список** – можно задавать несколько значений в отборе в виде списка
 
-You can also define custom filters (filters) in the node list.
+Функции для работы с индексами (для Python и NodaScript)
+--------------------------------------------------------
+  
+*Для Python функции возвращают объекты-узлы,  NodaScript возвращает _id (в строковом виде), чтобы получить _data узла нужна функция ``getData(_id)``*
 
-To do this, define:
+**getByIndex(class_or_name, index_name, value)** – получить единственное значение по индексу (или первое)
 
-* **Header** - the displayed name of the field (as it will appear in the node list)
-* **Filter value type** - in addition to basic fields (string, number, Boolean), Node and Dataset fields are also available. For example, ``Node(Product)`` – filter by fields of the "Product" type
-* **List available** – you can specify multiple values ​​in the filter as a list
-
-Functions for working with indexes (for Python and NodaScript)
------------------------------------------------------------
-
-*Python functions return node objects, NodaScript returns the _id (as a string). To get the _data of a node, use the ``getData(_id)`` function
-
-**getByIndex(class_or_name, index_name, value)** – get a single value by index (or the first one)
-
-NodaScript Example
-
+Пример NodaScript
+  
 .. code-block:: JavaScript
 
-sku_id = getByIndex("Product","barcode",_data.cam_barcode); //one value result
-if sku_id!=null {
-message(getData(sku_id).name); //getData return _data of node by _id
-}
+ sku_id = getByIndex("Product","barcode",_data.cam_barcode); //one value result
+ if sku_id!=null {
+  message(getData(sku_id).name); //getData return _data of node by _id
+ }
+   
+Пример Python
+  
+.. code-block:: Python
 
-Python Example
+  res = getByIndex("Product","barcode","4690216127392")
+  toast(str(res._data["name"]))
+
+   
+
+**findByIndex(class_or_name, index_name, value)** – получить список _id по условию (подходит для использования функциями from_uid)
+
+Индекс даты: date_index
+-----------------------
+
+``date_index`` — объявляемый индекс для отбора и сортировки по календарной дате выбранного поля. Он использует упорядоченный SQL-индекс, поэтому диапазон не требует полного чтения узлов с последующей сортировкой в Python.
+
+В Designer откройте класс, вкладку «Индексы», и задайте:
+
+* **Имя** — например, ``by_document_date``;
+* **Тип** — ``date_index``;
+* **Ключи** — ровно одно поле, например ``document_date`` или вложенный путь ``details.date``;
+* **Показывать в панели отборов / Show in filter panel** — включите, если пользователю нужен отбор в списке;
+* **Заголовок отбора** — например, «Дата документа». Для этого индекса тип отбора устанавливается в ``date``.
+
+Пример определения в ``indexes``/``indexes_json`` класса:
+
+.. code-block:: JSON
+
+ {
+   "name": "by_document_date",
+   "kind": "date_index",
+   "keys": "document_date",
+   "filter_enabled": true,
+   "filter_label": "Дата документа",
+   "filter_type": "date"
+ }
+
+Составной ключ через ``|`` для этого типа не поддерживается. Вложенный путь проходит по полям словарей; это не выборка элементов массива.
+
+Значения ``YYYY-MM-DD``, ``YYYYMMDD`` и дата в начале ISO-строки нормализуются к календарному дню. Например, ``2026-12-11T23:59:59Z`` относится к дню ``2026-12-11``. Время отбрасывается; пересчета даты в другой часовой пояс нет. Для отбора по точному времени этот индекс не предназначен.
+
+Узлы с отсутствующей, пустой или некорректной датой не включаются в индекс. Некорректная непустая граница запроса, например ``2026-02-30``, вызывает ``ValueError``. Начало диапазона позже конца также недопустимо.
+
+Построение и обновление индекса даты
+------------------------------------
+
+После добавления индекса, импорта конфигурации в базу с существующими узлами или смены поля в ``keys`` перестройте индекс. Это можно сделать штатной командой перестроения индексов класса или из серверного Python:
 
 .. code-block:: Python
 
-res = getByIndex("Product","barcode","4690216127392")
-toast(str(res._data["name"]))
+ result = Invoice.rebuild_defined_indexes(
+     config_uid=config_uid,
+     index_names=["by_document_date"],
+ )
+ if not result["ok"]:
+     raise RuntimeError(str(result))
 
-**findByIndex(class_or_name, index_name, value)** – get a list of _ids by condition (suitable for use with from_uid functions)
+``Invoice`` здесь — сгенерированный класс вашего решения. Операция строит производные индексные данные, не запускает бизнес-обработчики узлов и не перепроводит документы.
 
-Global Indexes
---------------------------
+Затем обычное создание, сохранение, изменение даты и удаление узла поддерживают индекс. Обновление ``date_index`` синхронное, даже если для других типов индексов разрешена фоновая запись.
 
-Indices can be used for any node, including those without a class. If key fields in _data are defined with the __ prefix, for example, __barcode , then this field is automatically considered a hash index and is indexed. It no longer has a class (nor any configuration), and the methods for working with it are:
+Если индекс не построен либо его поле изменилось, запрос вызывает ``RuntimeError`` с требованием перестроения. Чтение по объявленному индексу даты не запускает скрытое полное сканирование базы. Не включайте перестроение в обработчик каждого сохранения или в каждый запрос списка.
 
-**findByGlobalIndex(index: str, value)** – search by field, returns a list of _id's
+Диапазоны дат из Python
+-----------------------
 
-**getByGlobalIndex(index: str, value)** – search by value, returns a single node (_id)
+Обе границы включительны: отбор с ``2026-12-01`` по ``2026-12-11`` включает все указанные дни. Для открытой границы передайте ``None`` или пустую строку. По умолчанию новые даты идут первыми; внутри одного дня используется внутренний ID в том же направлении сортировки.
+
+.. code-block:: Python
+
+ ids = Invoice.find_ids_by_date_index(
+     "by_document_date",
+     date_from="2026-12-01",
+     date_to="2026-12-11",
+     config_uid=config_uid,
+     limit=100,
+     descending=True,
+ )
+ data = Invoice.get_many_data(ids, config_uid=config_uid)
+
+``find_ids_by_date_index()`` возвращает список внутренних ID и читает только индекс. Для пакетного получения полей используйте ``get_many_data()``. ``find_by_date_index()`` принимает те же параметры и возвращает словарь ``ID -> Node``. Без ``limit`` результат не ограничен; для больших диапазонов выбирайте страницы.
+
+Точное совпадение дня доступно и через обычный метод индексного поиска:
+
+.. code-block:: Python
+
+ ids = Invoice.find_ids_by_index(
+     "by_document_date", "2026-12-11", config_uid=config_uid,
+ )
+
+С другими индексными отборами диапазон объединяется через ``find_ids_by_index_filters()``. Условия применяются совместно (AND):
+
+.. code-block:: Python
+
+ ids = Invoice.find_ids_by_index_filters(
+     [
+         {"name": "by_document_date", "op": "between",
+          "value": ["2026-12-01", "2026-12-11"]},
+         {"name": "by_status", "op": "eq", "value": "posted"},
+     ],
+     config_uid=config_uid,
+     limit=100,
+ )
+
+В примере ``by_status`` также должен быть объявлен в классе. Для ``date_index`` поддерживаются ``eq``, ``gte``, ``lte`` и ``between`` (псевдоним ``range``). Границы ``between`` можно передать как ``[from, to]`` или ``{"from": ..., "to": ...}``.
+
+Страницы и веб-отбор по периоду
+-------------------------------
+
+.. code-block:: Python
+
+ page = Invoice.page_by_index(
+     "by_document_date",
+     date_from="2026-12-01",
+     date_to="2026-12-11",
+     config_uid=config_uid,
+     limit=100,
+ )
+ for node in page["items"]:
+     print(node._data)
+
+ if page["has_more"]:
+     next_page = Invoice.page_by_index(
+         "by_document_date",
+         date_from="2026-12-01",
+         date_to="2026-12-11",
+         config_uid=config_uid,
+         limit=100,
+         cursor=page["next_cursor"],
+     )
+
+Результат содержит ``items`` (список объектов ``Node``), ``has_more`` и ``next_cursor``. По умолчанию размер страницы — 100, допустимый размер ограничивается диапазоном 1–2000. ``cursor`` — непрозрачный токен продолжения. Передавайте его без разбора и изменения для того же индекса, диапазона и направления сортировки; при изменении этих условий начните новую выборку. Курсор не фиксирует отдельный снимок базы при параллельных изменениях.
+
+В веб-списке при включенном отборе отображаются поля «С» и «По». Можно оставить одну границу пустой. Готовое изменение даты через календарь обновляет отбор; промежуточный незавершенный ввод не должен сбрасывать период.
+
+Объявленный ``date_index`` не заменяет старый системный индекс по ``_date_key`` и не требует записывать выбранную дату в ``_date``/``_date_key``. Дата документа также отличается от системной ``_created_date``: стандартный порядок веб-списка по созданию не становится порядком по дате документа. Для бизнес-даты используйте явно объявленный индекс.
+
+Глобальные индексы
+------------------
+  
+Для любых узлов, в том числе тех, у которых нет класса можно пользоваться индексами, если ключевые поля в _data определять через префикс __ , например __barcode тогда такое поле автоматически считается hash-индексом и по нему ведется индекс. Он уже без класса (как и без конфигурации) и методы работы с ним:
+
+**findByGlobalIndex(index: str, value)** – поиск по отбору по полю, возвращает список _id
+
+**getByGlobalIndex(index: str, value)** – отбор по значению, возвращает один узел(_id)
+
+
+
+
+
