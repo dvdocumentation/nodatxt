@@ -62,7 +62,7 @@ Receipt example:
      document_date,
      f"{document_id}:receipt",
      {
-         "document": document_id,
+         "doc_id": document_id,
          "employee": employee_id,
          "comment": "Goods receipt",
      },
@@ -91,7 +91,7 @@ An expense is the same operation with negative deltas:
      full_quant,
      document_date,
      f"{document_id}:expense",
-     {"document": document_id},
+     {"doc_id": document_id},
      [-quantity, -amount],
      selector_quant=selector,
      allow_negative=False,
@@ -124,7 +124,7 @@ Reposting
      full_quant,
      document_date,
      f"{document_id}:receipt",
-     {"document": document_id},
+     {"doc_id": document_id},
      [new_quantity, new_amount],
      selector_quant=selector,
  )
@@ -132,7 +132,7 @@ Reposting
  if result.reposted:
      Message("Document reposted")
 
-During reposting, the period, full ``quant``, ``selector_quant``, ``details``, and resources may change. If the replacement fails validation, for example because it would create a negative balance, the whole repost is rolled back and the previous movement remains unchanged.
+During reposting, the period, full ``quant``, ``details``, and resources may change. A different ``selector_quant`` is only valid when moving to another full quant whose existing selector it does not conflict with; the selector of an existing full quant is immutable. If the replacement fails validation, for example because it would create a negative balance, the whole repost is rolled back and the previous movement remains unchanged.
 
 Grouping several movements
 --------------------------
@@ -151,7 +151,7 @@ When one business operation consists of several movements, wrap them in ``transa
          source_quant,
          document_date,
          f"{document_id}:source",
-         {"document": document_id},
+         {"doc_id": document_id},
          [-quantity],
          selector_quant=selector,
          allow_negative=False,
@@ -162,7 +162,7 @@ When one business operation consists of several movements, wrap them in ``transa
          target_quant,
          document_date,
          f"{document_id}:target",
-         {"document": document_id},
+         {"doc_id": document_id},
          [quantity],
          selector_quant=selector,
          allow_negative=False,
@@ -216,7 +216,7 @@ Movement history
      "stock.detail",
      period_from=date_from,
      period_to=date_to,
-     details={"document": document_id},
+     details={"doc_id": document_id},
  )
 
  for row in rows:
@@ -326,6 +326,121 @@ Outside a server handler, pass ``scope`` explicitly:
  row = balance("stock.detail", full_quant, scope=config_uid)
 
 Rows from different configurations remain isolated even when they use the same ``space`` and ``quant`` values.
+
+Materialized turnover and choosing a read API
+---------------------------------------------
+
+QL stores current balances and cumulative income/expense separately from the movement journal. Materialized turnover is maintained per ``scope + space + quant`` for all 16 resources by SQL triggers in the movement transaction. Reposting replaces the old contribution, removal excludes it, and rollback restores both movements and totals.
+
+Without ``period_from``, ``statement()`` uses cumulative turnover when ``period_to`` is omitted or includes all movements in the selected slice. Opening balances are then zero. Income and expense are positive magnitudes; each resource follows ``closing = opening + income - expense``.
+
+.. code-block:: Python
+
+ from quant_ledger.api import statement
+
+ totals = statement(
+     "stock.detail",
+     selector_quant=quant(warehouse_id, product_id),
+ )
+ for row in totals:
+     print(row.parts, row.income[0], row.expense[0], row.closing[0])
+
+For a genuine historical interval, including requests with ``period_from``, QL aggregates the matching movement slice in SQL. It does not load the entire journal into Python. Cumulative totals are not a separate precomputed table for every possible reporting period.
+
+Choose the API for the task:
+
+* one exact current balance — ``balance()``;
+* current lots/locations for selected dimensions — ``balances()``;
+* current totals grouped by selector — ``balance_totals()``;
+* positive resource-0 balances at a cutoff — ``balances_as_of()``;
+* opening, income, expense and closing — ``statement()``;
+* individual records for audit, tracing or explanation — ``movements()``.
+
+Do not reconstruct ordinary current balances by iterating over ``movements()``. Design the full quant and selector dimensions first, then query the required totals. Existing databases receive an automatic one-time turnover backfill during schema initialization; this is not repeated on every save.
+
+Grouped balances: balance_totals()
+----------------------------------
+
+.. code-block:: text
+
+ balance_totals(space, *, selector_quant=None, quant_prefix=None, scope=None)
+
+This function aggregates the materialized balance table by stored ``selector_quant`` without reading movement history. It returns ``BalanceRow`` objects with summed ``resources``. Both ``quant`` and ``selector_quant`` in each result are the selector key, rather than an individual lot's full key.
+
+For example, movements use warehouse + product + lot + location as the full key and warehouse + product as the selector:
+
+.. code-block:: Python
+
+ from quant_ledger.api import balance_totals
+
+ rows = balance_totals(
+     "stock.detail",
+     quant_prefix=quant(warehouse_id),
+ )
+ for row in rows:
+     warehouse, product = row.parts  # Selector dimensions in this model.
+     print(product, row.resources[0], row.resources[1])
+
+Build ``quant_prefix`` with ``quant()``. It selects full keys with additional dimensions after that exact prefix; it is not arbitrary text search, a wildcard, or an exact full-key lookup without further dimensions. Use ``selector_quant=quant(warehouse_id, product_id)`` for a specific group. If both restrictions are provided, both apply.
+
+Grouping is by the existing selector: there is no arbitrary ``group_by`` argument or historical-turnover calculation here. Selectors with different structures yield different ``parts``. Assign meaningful selectors when posting; an empty selector does not automatically provide the required business dimensions.
+
+Positive balances at a cutoff: balances_as_of()
+-----------------------------------------------
+
+.. code-block:: text
+
+ balances_as_of(
+     space, *, period_to, selector_quant=None, quant=None, scope=None,
+ )
+
+.. code-block:: Python
+
+ from quant_ledger.api import balances_as_of
+
+ candidates = balances_as_of(
+     "stock.detail",
+     period_to="2026-12-11",
+     selector_quant=quant(warehouse_id, product_id),
+ )
+ for row in candidates:
+     print(row.parts, row.resources[0])
+
+Only rows with positive resource ``0`` are returned. Zero and negative balances are excluded, so this is not a general report for all cash/debt balances. Select a single full key with ``quant``, not ``quants``.
+
+If the selected slice has no movements after the cutoff, the function uses current materialized balances. Otherwise it obtains historical closing balances through ``statement()``. A date without a time includes that entire day, using the same period-bound normalization as ``statement()``.
+
+This is a read operation. It does not perform FIFO/FEFO selection or ensure that a new backdated movement is valid for all subsequent documents. Planning and temporal dependency checks belong to the solution.
+
+Removing a movement and reposting a document
+--------------------------------------------
+
+.. code-block:: Python
+
+ from quant_ledger.api import remove
+
+ result = remove(
+     f"{document_id}:receipt",
+     nonnegative_resources=[0, 1],
+ )
+ print(result.removed_movements)
+
+``remove(operation_id, *, nonnegative_resources=None, scope=None, tx=None)`` deletes the logical movement's records and atomically reverses their contribution to balances and turnover. Within a transaction, use ``tx.remove(operation_id, nonnegative_resources=[0, 1])``. Resource ``0`` is protected by default. Failed validation preserves the old records.
+
+When document lines change, calling ``move()`` for each new line is insufficient: remove obsolete ``operation_id`` values that no longer appear in the plan as well. Group related changes in a transaction. Standard ``transaction()`` does not automatically defer every nonnegative check until commit: ordinary ``move()``/``remove()`` calls validate their own step.
+
+QL does not define a universal document posting status or automatically repost a whole document. Save events, statuses, fresh lot selection and coordination with other modules are solution logic. Replacing a logical movement by ``operation_id`` does not automatically run FIFO, CostGraph or document handlers.
+
+Analytical indexes and movement details
+---------------------------------------
+
+``details`` contains metadata; it does not replace a suitable ``quant``/``selector_quant`` design. Document-movement selection has an index for ``details["doc_id"]``:
+
+.. code-block:: Python
+
+ rows = movements("stock.detail", details={"doc_id": document_id})
+
+Other ``details`` fields can be filtered too, but this does not create an index automatically for every field. In particular, ``"document"`` is not an alias for ``"doc_id"``. Restrict requests by space, dimensions and period instead of reading the complete history to obtain a small slice.
 
 Practical rules
 ---------------
