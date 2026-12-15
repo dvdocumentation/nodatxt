@@ -881,6 +881,38 @@ spinner_dataset = [{"_id":"item1","_view":"item 1","some_key1":"some_value1"},
 {"type":"Spinner","id":"my_spinner","caption":"my select:","value":"@my_spinner", "dataset":spinner_dataset}
 
 
+Period
+""""""
+
+.. image:: _static/period.png
+   :align: center
+   :alt: Period selection
+
+Available on web and Android 5.90.05 or later. This horizontal control binds two date fields and offers all time, today, this week (Monday to Sunday), month, quarter and year. Date bounds are inclusive; an empty bound is unrestricted. Values use ``YYYY-MM-DD``. Android uses a calendar picker.
+
+.. code-block:: JSON
+
+   {"type":"Period","caption":"Period","from_id":"date_from","to_id":"date_to"}
+
+The field IDs default to ``date_from`` and ``date_to``. Both values are updated before change events fire.
+
+Toggle buttons
+""""""""""""""
+
+.. image:: _static/toggle.png
+   :align: center
+   :alt: Toggle buttons
+
+Available on web and Android 5.90.05 or later. ``ToggleButtons`` selects one dataset record using ``_id`` and ``_view``, like ``Spinner``. The ID is stored in the field named by ``id``, the label in ``<id>_view`` and the selected record in ``<id>_data``. ``dataset`` can be an array or an ``@field`` reference. Changes emit an event with the control ID.
+
+.. code-block:: JSON
+
+   {"type":"ToggleButtons","id":"mode","caption":"Mode","value":"@mode",
+    "dataset":[{"_id":"plan","_view":"Plan"},{"_id":"fact","_view":"Actual"}]}
+
+Buttons are connected by default. Set ``"separated": true`` to use individual equal-width buttons with gaps, for example as a tab selector.
+
+
 Input field node
 """"""""""""""""""""
 
